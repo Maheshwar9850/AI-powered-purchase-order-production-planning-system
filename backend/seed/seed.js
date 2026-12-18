@@ -656,7 +656,7 @@ export const seedDatabase = async () => {
     poDate: new Date('2026-10-07'),
     expectedDeliveryDate: new Date('2026-10-25'),
     priority: 'HIGH',
-    status: 'PLANNING',
+    status: 'AWAITING_APPROVAL',
     sourceType: 'OCR_UPLOAD',
     documentId: docMap['prime_PO_003.pdf']._id,
     extractionConfidence: 0.94,
@@ -851,6 +851,26 @@ export const seedDatabase = async () => {
     requestedBy: userMap['PROCUREMENT_MANAGER'],
     comments: 'Urgent approval needed for 3,600 KG Friction Material & 1,500 Packaging Boxes.',
     requestedAt: new Date('2026-10-05T09:20:00Z')
+  });
+
+  // PO 3: its plan and PR are PENDING_APPROVAL, so they need pending Approval records
+  // (without them the Approvals page can never approve or reject them).
+  await Approval.create({
+    entityType: 'PRODUCTION_PLAN',
+    entityId: plan3._id,
+    status: 'PENDING',
+    requestedBy: userMap['PRODUCTION_MANAGER'],
+    comments: 'Awaiting executive approval for 3-day multi-product shop floor allocation.',
+    requestedAt: new Date('2026-10-08T09:00:00Z')
+  });
+
+  await Approval.create({
+    entityType: 'PURCHASE_REQUEST',
+    entityId: pr3._id,
+    status: 'PENDING',
+    requestedBy: userMap['PROCUREMENT_MANAGER'],
+    comments: 'Approval needed for 1,800 KG Friction Material shortage procurement.',
+    requestedAt: new Date('2026-10-08T09:05:00Z')
   });
 
   // Workflow Events for PO 1

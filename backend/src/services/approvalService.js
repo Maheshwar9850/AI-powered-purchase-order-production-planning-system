@@ -2,6 +2,7 @@ import Approval from '../models/Approval.js';
 import ProductionPlan from '../models/ProductionPlan.js';
 import PurchaseRequest from '../models/PurchaseRequest.js';
 import User from '../models/User.js';
+import PurchaseOrder from '../models/PurchaseOrder.js';
 import { logWorkflowEvent } from './workflowService.js';
 
 export const createApprovalRequest = async ({
@@ -53,6 +54,57 @@ export const createApprovalRequest = async ({
   }
 
   return approval;
+};
+
+// PO statuses that approval decisions are allowed to move. Later lifecycle
+// states (IN_PRODUCTION, COMPLETED, CANCELLED) are never overwritten here.
+const APPROVAL_DRIVEN_PO_STATUSES = ['PLANNING', 'AWAITING_APPROVAL', 'APPROVED', 'REJECTED'];
+
+/**
+ * Derives the Purchase Order status from its production plan(s) and purchase request(s):
+ * - any plan or PR REJECTED                      -> REJECTED
+ * - a plan exists and every plan + PR APPROVED   -> APPROVED
+ * - otherwise                                    -> AWAITING_APPROVAL
+ * Deterministic: same linked records always give the same PO status.
+ */
+export const syncPurchaseOrderStatus = async (purchaseOrderId, actorId = null) => {
+  const po = await PurchaseOrder.findById(purchaseOrderId);
+  if (!po || !APPROVAL_DRIVEN_PO_STATUSES.includes(po.status)) {
+    return po;
+  }
+
+  const [plans, requests] = await Promise.all([
+    ProductionPlan.find({ purchaseOrderId }, { status: 1 }),
+    PurchaseRequest.find({ purchaseOrderId }, { status: 1 })
+  ]);
+  if (plans.length === 0) {
+    return po;
+  }
+
+  const linked = [...plans, ...requests];
+  let nextStatus = 'AWAITING_APPROVAL';
+  if (linked.some(entity => entity.status === 'REJECTED')) {
+    nextStatus = 'REJECTED';
+  } else if (linked.every(entity => entity.status === 'APPROVED')) {
+    nextStatus = 'APPROVED';
+  }
+
+  if (po.status !== nextStatus) {
+    const previousStatus = po.status;
+    po.status = nextStatus;
+    await po.save();
+    await logWorkflowEvent({
+      purchaseOrderId: po._id,
+      eventType: `PO_${nextStatus}`,
+      actorType: actorId ? 'USER' : 'SYSTEM',
+      actorId,
+      description: `PO ${po.poNumber} status changed from ${previousStatus} to ${nextStatus} based on approval decisions.`,
+      metadata: { previousStatus, status: nextStatus },
+      forceCreate: true
+    });
+  }
+
+  return po;
 };
 
 export const approveEntity = async ({ approvalId, approvedByUserId = null, comments = '' }) => {
@@ -110,6 +162,7 @@ export const approveEntity = async ({ approvalId, approvedByUserId = null, comme
       description: `Approval decision APPROVED for ${approval.entityType}.`,
       metadata: { approvalId: approval._id, entityType: approval.entityType, entityId: approval.entityId }
     });
+    await syncPurchaseOrderStatus(poId, approvedBy);
   }
 
   return approval;
@@ -170,6 +223,7 @@ export const rejectEntity = async ({ approvalId, rejectedByUserId = null, commen
       description: `Approval decision REJECTED for ${approval.entityType}.`,
       metadata: { approvalId: approval._id, entityType: approval.entityType, entityId: approval.entityId, comments }
     });
+    await syncPurchaseOrderStatus(poId, rejectedBy);
   }
 
   return approval;
@@ -177,6 +231,7 @@ export const rejectEntity = async ({ approvalId, rejectedByUserId = null, commen
 
 export default {
   createApprovalRequest,
+  syncPurchaseOrderStatus,
   approveEntity,
   rejectEntity
 };

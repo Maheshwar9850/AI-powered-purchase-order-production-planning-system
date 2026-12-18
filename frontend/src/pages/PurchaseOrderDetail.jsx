@@ -29,6 +29,7 @@ export default function PurchaseOrderDetail() {
   const navigate = useNavigate();
   const [processing, setProcessing] = useState(false);
   const [processResult, setProcessResult] = useState(null);
+  const [validationResult, setValidationResult] = useState(null);
 
   const { data: order, loading, error, refetch } = useFetch(
     () => fetchPurchaseOrder(id),
@@ -55,11 +56,17 @@ export default function PurchaseOrderDetail() {
 
   const handleValidate = async () => {
     setProcessing(true);
+    setValidationResult(null);
     try {
-      await validatePurchaseOrder(id);
+      const res = await validatePurchaseOrder(id);
+      setValidationResult(res.data?.data || res.data);
       refetch();
+      refetchTimeline();
     } catch (err) {
-      console.error(err);
+      setValidationResult({
+        isValid: false,
+        errors: [err.response?.data?.message || 'Validation request failed'],
+      });
     } finally {
       setProcessing(false);
     }
@@ -105,7 +112,7 @@ export default function PurchaseOrderDetail() {
               Validate
             </button>
           )}
-          {['RECEIVED', 'VALIDATED', 'EXTRACTED'].includes(order.status) && (
+          {['RECEIVED', 'VALIDATED', 'EXTRACTED', 'PLANNING'].includes(order.status) && (
             <button
               onClick={handleProcess}
               disabled={processing}
@@ -121,6 +128,40 @@ export default function PurchaseOrderDetail() {
           )}
         </div>
       </div>
+
+      {/* Validation Result */}
+      {validationResult && (
+        <div
+          className={`rounded-xl border p-4 ${
+            validationResult.isValid
+              ? 'bg-success-50 border-success-200 text-success-700'
+              : 'bg-danger-50 border-danger-200 text-danger-700'
+          }`}
+        >
+          {validationResult.isValid ? (
+            <div className="flex items-center gap-2">
+              <CheckCircle className="w-5 h-5" />
+              <span className="font-medium text-sm">
+                Validation passed: customer, products, BOMs and delivery dates are valid.
+              </span>
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5" />
+                <span className="font-medium text-sm">Validation failed</span>
+              </div>
+              {validationResult.errors?.length > 0 && (
+                <ul className="mt-2 ml-7 list-disc space-y-1 text-sm">
+                  {validationResult.errors.map((message, index) => (
+                    <li key={index}>{message}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Process Result */}
       {processResult && (

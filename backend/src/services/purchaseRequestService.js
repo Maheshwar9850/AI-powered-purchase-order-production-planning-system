@@ -4,6 +4,7 @@ import Supplier from '../models/Supplier.js';
 import User from '../models/User.js';
 import { calculateMaterialRequirements } from './inventoryService.js';
 import { logWorkflowEvent } from './workflowService.js';
+import { createWithSequenceNumber } from '../utils/sequenceNumber.js';
 
 export const generatePurchaseRequest = async ({
   purchaseOrderId,
@@ -95,12 +96,10 @@ export const generatePurchaseRequest = async ({
     };
   });
 
-  // Generate Request Number: PR-2026-XXX
-  const prCount = await PurchaseRequest.countDocuments();
-  const requestNumber = `PR-2026-${String(prCount + 1).padStart(3, '0')}`;
-
-  const purchaseRequest = await PurchaseRequest.create({
-    requestNumber,
+  // Generate Request Number PR-YYYY-NNN from the highest existing suffix for the year
+  // (not countDocuments(), which collides when numbers have gaps, e.g. PR-2026-001 + PR-2026-003).
+  const prPrefix = `PR-${new Date().getFullYear()}-`;
+  const purchaseRequest = await createWithSequenceNumber(PurchaseRequest, 'requestNumber', prPrefix, {
     purchaseOrderId: po._id,
     productionPlanId,
     supplierId: supplier._id,
@@ -111,6 +110,7 @@ export const generatePurchaseRequest = async ({
     totalEstimatedCost: totalCost,
     requestedBy
   });
+  const { requestNumber } = purchaseRequest;
 
   // Log PURCHASE_REQUEST_CREATED event
   await logWorkflowEvent({

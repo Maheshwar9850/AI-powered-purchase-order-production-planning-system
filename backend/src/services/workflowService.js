@@ -2,7 +2,8 @@ import WorkflowEvent from '../models/WorkflowEvent.js';
 
 /**
  * Logs a workflow event with idempotency protection.
- * Prevents duplicate events for the same purchaseOrderId and eventType combination.
+ * Prevents duplicate events for the same purchaseOrderId + eventType (+ metadata.entityId /
+ * metadata.approvalId when the event concerns a specific plan, purchase request or approval).
  * 
  * Events that should only occur once per PO will not be duplicated:
  * - PO_RECEIVED, OCR_COMPLETED, DATA_EXTRACTED, VALIDATION_COMPLETED
@@ -24,10 +25,13 @@ export const logWorkflowEvent = async ({
   try {
     // Idempotency check: prevent duplicate events for the same PO and event type
     if (!forceCreate) {
-      const existingEvent = await WorkflowEvent.findOne({
-        purchaseOrderId,
-        eventType
-      });
+      // Dedupe key: PO + event type, narrowed by the entity/approval the event is about,
+      // so e.g. approving a plan and later approving a PR for the same PO are both logged.
+      const dedupeQuery = { purchaseOrderId, eventType };
+      if (metadata && metadata.entityId) dedupeQuery['metadata.entityId'] = metadata.entityId;
+      if (metadata && metadata.approvalId) dedupeQuery['metadata.approvalId'] = metadata.approvalId;
+
+      const existingEvent = await WorkflowEvent.findOne(dedupeQuery);
       
       if (existingEvent) {
         // Event already logged, return existing event instead of creating duplicate

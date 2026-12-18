@@ -6,9 +6,10 @@ import Document from '../models/Document.js';
 import { calculateMaterialRequirements } from '../services/inventoryService.js';
 import { generateProductionPlan } from '../services/productionPlanningService.js';
 import { generatePurchaseRequest } from '../services/purchaseRequestService.js';
-import { createApprovalRequest } from '../services/approvalService.js';
+import { createApprovalRequest, syncPurchaseOrderStatus } from '../services/approvalService.js';
 import { getTimeline, logWorkflowEvent } from '../services/workflowService.js';
 import { sendSuccess, sendError } from '../utils/apiResponse.js';
+import { getNextSequenceNumber } from '../utils/sequenceNumber.js';
 
 export const getPurchaseOrders = async (req, res, next) => {
   try {
@@ -74,8 +75,7 @@ export const createPurchaseOrder = async (req, res, next) => {
     // Auto-generate PO Number if missing
     let finalPoNumber = poNumber;
     if (!finalPoNumber) {
-      const count = await PurchaseOrder.countDocuments();
-      finalPoNumber = `PO-CUST-2026-${String(count + 1).padStart(3, '0')}`;
+      finalPoNumber = await getNextSequenceNumber(PurchaseOrder, 'poNumber', `PO-CUST-${new Date().getFullYear()}-`);
     }
 
     const order = await PurchaseOrder.create({
@@ -251,13 +251,19 @@ export const processPurchaseOrderWorkflow = async (req, res, next) => {
       metadata: { hasShortage: inventoryReport.hasShortage }
     });
 
+    // Every step below reuses existing records (plan, PR, pending approvals), so if a
+    // previous run failed part-way, calling Process again resumes instead of duplicating.
+
     // 2. Generate/Reuse Production Plan
     const productionPlan = await generateProductionPlan(po._id);
-    const planApproval = await createApprovalRequest({
-      entityType: 'PRODUCTION_PLAN',
-      entityId: productionPlan._id,
-      comments: 'Awaiting executive manager approval for shop-floor schedule.'
-    });
+    // Only request approval while the plan is still undecided (never re-open an approved/rejected plan)
+    const planApproval = productionPlan.status === 'PENDING_APPROVAL'
+      ? await createApprovalRequest({
+          entityType: 'PRODUCTION_PLAN',
+          entityId: productionPlan._id,
+          comments: 'Awaiting executive manager approval for shop-floor schedule.'
+        })
+      : null;
 
     // 3. Generate/Reuse Purchase Request ONLY IF shortages exist
     let purchaseRequest = null;
@@ -269,7 +275,7 @@ export const processPurchaseOrderWorkflow = async (req, res, next) => {
         productionPlanId: productionPlan._id
       });
 
-      if (purchaseRequest) {
+      if (purchaseRequest && purchaseRequest.status === 'PENDING_APPROVAL') {
         prApproval = await createApprovalRequest({
           entityType: 'PURCHASE_REQUEST',
           entityId: purchaseRequest._id,
@@ -277,6 +283,9 @@ export const processPurchaseOrderWorkflow = async (req, res, next) => {
         });
       }
     }
+
+    // 4. Move PO out of PLANNING once plan/PR exist (AWAITING_APPROVAL, or APPROVED/REJECTED if already decided)
+    const updatedPo = await syncPurchaseOrderStatus(po._id);
 
     const workflowSummary = {
       purchaseOrderId: po._id,
@@ -286,7 +295,7 @@ export const processPurchaseOrderWorkflow = async (req, res, next) => {
       productionPlan: {
         id: productionPlan._id,
         status: productionPlan.status,
-        approvalId: planApproval._id
+        approvalId: planApproval ? planApproval._id : null
       },
       purchaseRequest: purchaseRequest ? {
         id: purchaseRequest._id,
@@ -294,7 +303,7 @@ export const processPurchaseOrderWorkflow = async (req, res, next) => {
         status: purchaseRequest.status,
         approvalId: prApproval ? prApproval._id : null
       } : null,
-      poStatus: po.status
+      poStatus: updatedPo ? updatedPo.status : po.status
     };
 
     return sendSuccess(res, 'Purchase Order workflow processed successfully', workflowSummary);
