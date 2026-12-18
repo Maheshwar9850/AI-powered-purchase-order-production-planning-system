@@ -8,14 +8,17 @@ import {
   validatePurchaseOrder,
   processPurchaseOrderWorkflow,
   generatePurchaseRequestForPO,
-  getPurchaseOrderTimeline
+  getPurchaseOrderTimeline,
+  extractPurchaseOrder
 } from '../controllers/purchaseOrderController.js';
 import validateObjectId from '../middleware/validateObjectId.js';
+import uploadPurchaseOrderFile from '../middleware/poUpload.js';
 
 const router = express.Router();
 
 router.get('/', getPurchaseOrders);
 router.post('/', createPurchaseOrder);
+router.post('/extract', uploadPurchaseOrderFile, extractPurchaseOrder);
 router.get('/:id', validateObjectId('id'), getPurchaseOrderById);
 router.put('/:id', validateObjectId('id'), updatePurchaseOrder);
 router.patch('/:id/status', validateObjectId('id'), updatePurchaseOrderStatus);

@@ -24,3 +24,10 @@ Thumbs.db
 # Build output
 dist/
 build/
+
+# Uploaded purchase order documents (may contain customer data)
+uploads/
+
+# OCR language data cache (tesseract.js)
+.cache/
+*.traineddata

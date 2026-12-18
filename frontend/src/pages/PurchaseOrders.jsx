@@ -12,6 +12,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { LoadingTable, ErrorState } from '../components/Loading.jsx';
+import UploadPOModal from '../components/UploadPOModal.jsx';
 import { useFetch } from '../hooks/useFetch.js';
 import { fetchPurchaseOrders } from '../api/client.js';
 import { formatDate, formatNumber } from '../utils/formatters.js';
@@ -50,6 +51,7 @@ export default function PurchaseOrders() {
   const { data: orders, loading, error, refetch } = useFetch(fetchPurchaseOrders, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [uploadOpen, setUploadOpen] = useState(false);
 
   // Compute KPI counts from orders
   const kpiData = useMemo(() => {
@@ -98,9 +100,12 @@ export default function PurchaseOrders() {
   if (loading) return <LoadingTable rows={8} cols={6} />;
   if (error) return <ErrorState message={error} onRetry={refetch} />;
 
-  const handleUploadClick = () => {
-    // Placeholder for upload functionality - can be wired to modal later
-    alert('Upload Purchase Order - Feature coming soon');
+  const handleUploadClick = () => setUploadOpen(true);
+
+  const handlePOCreated = (created) => {
+    setUploadOpen(false);
+    refetch();
+    if (created?._id) navigate(`/purchase-orders/${created._id}`);
   };
 
   const handleFilterClick = (status) => {
@@ -109,6 +114,12 @@ export default function PurchaseOrders() {
 
   return (
     <div>
+      <UploadPOModal
+        open={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        onCreated={handlePOCreated}
+      />
+
       {/* Page Header */}
       <div className="dashboard-header">
         <div>

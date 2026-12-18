@@ -96,10 +96,14 @@
 }
 
 /* ===== Base Styles ===== */
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
+/* Kept in the base layer: an unlayered `*` reset outranks every Tailwind
+   utility, which silently disabled p-*, m-*, gap-adjacent spacing etc. */
+@layer base {
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
 }
 
 html {

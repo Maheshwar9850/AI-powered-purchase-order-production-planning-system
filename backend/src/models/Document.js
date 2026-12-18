@@ -48,10 +48,20 @@ const documentSchema = new mongoose.Schema(
       max: 1.0,
       default: 0.95
     },
+    // Optional until JWT auth lands; uploads made before then have no user
     uploadedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true
+      default: null
+    },
+    extractionMethod: {
+      type: String,
+      enum: ['PDF_TEXT', 'OCR', 'NONE'],
+      default: 'NONE'
+    },
+    extractedData: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null
     },
     uploadedAt: {
       type: Date,

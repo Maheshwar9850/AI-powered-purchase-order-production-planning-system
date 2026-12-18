@@ -183,8 +183,46 @@ Lists all customer purchase orders.
 #### `GET /api/purchase-orders/:id`
 Retrieves single purchase order with populated customer, document, and product details.
 
+#### `POST /api/purchase-orders/extract` (PDF / image intake)
+Multipart upload, field `file`: one PDF, PNG or JPG, max 10 MB. The file is stored under `backend/uploads/purchase-orders/` (gitignored) and recorded in the `Document` collection.
+
+Pipeline: `pdf-parse` text layer → `tesseract.js` OCR fallback if the PDF has no usable text (or the file is an image) → Gemini (`GEMINI_API_KEY`, optional `GEMINI_MODEL`) turns the text into JSON → deterministic matching of customer and line items against MongoDB. **No purchase order is created**; the user reviews the draft and saves it with `POST /api/purchase-orders` passing `documentId`.
+
+Without `GEMINI_API_KEY` the endpoint still stores the file and its text, and returns an empty draft with a warning so the order can be entered manually.
+
+**Sample Response (`200 OK`)**:
+```json
+{
+  "success": true,
+  "message": "Purchase order extracted. Review the draft before saving.",
+  "data": {
+    "documentId": "6763a1...",
+    "fileName": "sunrise-po.pdf",
+    "extractionStatus": "COMPLETED",
+    "extractionMethod": "PDF_TEXT",
+    "textLength": 812,
+    "draft": {
+      "customerName": "Sunrise Motors Ltd.",
+      "customerId": "6763a0...",
+      "customerMatch": { "customerCode": "CUST-001", "companyName": "Sunrise Motors Ltd.", "exact": true },
+      "poNumber": "SM-PO-7781",
+      "orderDate": "2026-12-15",
+      "deliveryDate": "2027-01-10",
+      "priority": "HIGH",
+      "items": [
+        { "productCode": "BP-FR-001", "description": "Front disc brake pad", "quantity": 500, "unit": "SET",
+          "productId": "6763a0...", "matchedProductCode": "BP-FR-001", "matchStatus": "MATCHED" }
+      ],
+      "confidence": 0.93,
+      "warnings": []
+    }
+  }
+}
+```
+`matchStatus` is `MATCHED` (by product code), `PARTIAL` (by description, confirm it) or `UNMATCHED`. Errors: `FILE_REQUIRED`, `UNSUPPORTED_FILE_TYPE`, `LIMIT_FILE_SIZE` (all 400).
+
 #### `POST /api/purchase-orders`
-Creates a new purchase order.
+Creates a new purchase order and logs a `PO_RECEIVED` event. Optional `documentId` links the uploaded source document (sets `sourceType: OCR_UPLOAD`); a document can be linked to only one PO (`409 DOCUMENT_ALREADY_LINKED`). Omit `poNumber` to auto-generate one.
 
 #### `POST /api/purchase-orders/:id/validate`
 Validates customer, products, active BOMs, and delivery dates for a PO.

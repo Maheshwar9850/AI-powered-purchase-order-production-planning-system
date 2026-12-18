@@ -29,6 +29,16 @@ export const fetchDashboardProduction = () => api.get('/dashboard/production');
 export const fetchPurchaseOrders = () => api.get('/purchase-orders');
 export const fetchPurchaseOrder = (id) => api.get(`/purchase-orders/${id}`);
 export const createPurchaseOrder = (data) => api.post('/purchase-orders', data);
+// Upload a PO PDF/image; returns a reviewable draft (no PO is created). OCR + AI can be slow.
+export const extractPurchaseOrder = (file, onUploadProgress) => {
+  const form = new FormData();
+  form.append('file', file);
+  return api.post('/purchase-orders/extract', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 180000,
+    onUploadProgress,
+  });
+};
 export const validatePurchaseOrder = (id) => api.post(`/purchase-orders/${id}/validate`);
 export const processPurchaseOrder = (id) => api.post(`/purchase-orders/${id}/process`);
 export const fetchPOTimeline = (id) => api.get(`/purchase-orders/${id}/timeline`);

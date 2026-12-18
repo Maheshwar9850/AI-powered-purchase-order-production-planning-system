@@ -10,6 +10,105 @@ import { createApprovalRequest, syncPurchaseOrderStatus } from '../services/appr
 import { getTimeline, logWorkflowEvent } from '../services/workflowService.js';
 import { sendSuccess, sendError } from '../utils/apiResponse.js';
 import { getNextSequenceNumber } from '../utils/sequenceNumber.js';
+import { extractTextFromDocument } from '../services/textExtractionService.js';
+import { extractPurchaseOrderFields } from '../services/geminiExtractionService.js';
+import { buildPurchaseOrderDraft } from '../services/poMatchingService.js';
+import path from 'path';
+
+const LOW_OCR_CONFIDENCE = 0.7;
+const MIN_EXTRACTED_TEXT = 20;
+
+const emptyDraft = () => ({
+  customerName: '',
+  customerId: null,
+  customerMatch: null,
+  poNumber: '',
+  orderDate: '',
+  deliveryDate: '',
+  priority: 'MEDIUM',
+  items: [],
+  confidence: 0,
+  warnings: []
+});
+
+/**
+ * POST /api/purchase-orders/extract (multipart, field "file")
+ * Stores the upload, extracts text (pdf-parse, OCR fallback), asks Gemini for
+ * structured fields and matches them to master data. Does NOT create a PO:
+ * the draft is returned for the user to review, then saved via POST /.
+ */
+export const extractPurchaseOrder = async (req, res, next) => {
+  let document = null;
+  try {
+    const file = req.file;
+    document = await Document.create({
+      fileName: file.originalname,
+      filePath: path.relative(process.cwd(), file.path),
+      documentType: 'CUSTOMER_PO_PDF',
+      mimeType: file.mimetype,
+      fileSize: file.size,
+      extractionStatus: 'PENDING'
+    });
+
+    const textResult = await extractTextFromDocument(file.path, file.mimetype);
+    const warnings = [...textResult.warnings];
+    if (textResult.method === 'OCR') {
+      warnings.push('Document was read with OCR (scanned or image file); check values carefully.');
+      if (textResult.ocrConfidence !== null && textResult.ocrConfidence < LOW_OCR_CONFIDENCE) {
+        warnings.push(`Low OCR confidence (${Math.round(textResult.ocrConfidence * 100)}%).`);
+      }
+    }
+
+    let draft = emptyDraft();
+    let status = 'FAILED';
+    const text = textResult.text || '';
+
+    if (text.replace(/\s+/g, '').length < MIN_EXTRACTED_TEXT) {
+      warnings.push('No readable text was found in the document. Fill in the order manually.');
+    } else {
+      try {
+        const extracted = await extractPurchaseOrderFields(text);
+        draft = await buildPurchaseOrderDraft(extracted);
+        status = 'COMPLETED';
+      } catch (error) {
+        if (!error.errorCode) throw error;
+        console.warn(`[PO Extract] ${error.errorCode}: ${error.message}`);
+        warnings.push(error.errorCode === 'GEMINI_NOT_CONFIGURED'
+          ? 'AI extraction is not configured on the server (GEMINI_API_KEY). Fill in the order manually.'
+          : 'AI extraction failed. Fill in the order manually or try again.');
+      }
+    }
+
+    let confidence = draft.confidence;
+    if (textResult.ocrConfidence !== null && textResult.ocrConfidence !== undefined) {
+      confidence = Math.min(confidence, textResult.ocrConfidence);
+    }
+    draft = { ...draft, confidence, warnings: [...warnings, ...draft.warnings] };
+
+    document.ocrText = text;
+    document.extractionMethod = textResult.method;
+    document.extractionStatus = status;
+    document.extractionConfidence = confidence;
+    document.extractedData = draft;
+    await document.save();
+
+    return sendSuccess(res, status === 'COMPLETED'
+      ? 'Purchase order extracted. Review the draft before saving.'
+      : 'Document stored, but fields could not be extracted automatically.', {
+      documentId: document._id,
+      fileName: document.fileName,
+      extractionStatus: status,
+      extractionMethod: textResult.method,
+      textLength: text.length,
+      draft
+    }, 200);
+  } catch (error) {
+    if (document) {
+      await Document.updateOne({ _id: document._id }, { extractionStatus: 'FAILED' }).catch(() => {});
+    }
+    next(error);
+  }
+};
 
 export const getPurchaseOrders = async (req, res, next) => {
   try {
@@ -40,7 +139,19 @@ export const getPurchaseOrderById = async (req, res, next) => {
 
 export const createPurchaseOrder = async (req, res, next) => {
   try {
-    const { customerId, items, poNumber } = req.body;
+    const { customerId, items, poNumber, documentId } = req.body;
+
+    // Optional link to the uploaded source document (from /extract)
+    let sourceDocument = null;
+    if (documentId) {
+      sourceDocument = await Document.findById(documentId);
+      if (!sourceDocument) {
+        return sendError(res, `Document not found for ID '${documentId}'`, 'DOCUMENT_NOT_FOUND', 400);
+      }
+      if (sourceDocument.purchaseOrderId) {
+        return sendError(res, 'This document is already linked to a purchase order.', 'DOCUMENT_ALREADY_LINKED', 409);
+      }
+    }
 
     // Validate Customer
     const customer = await Customer.findById(customerId);
@@ -88,8 +199,18 @@ export const createPurchaseOrder = async (req, res, next) => {
       },
       items: validatedItems,
       totalItems: validatedItems.length,
+      documentId: sourceDocument ? sourceDocument._id : null,
+      sourceType: sourceDocument ? 'OCR_UPLOAD' : (req.body.sourceType || 'MANUAL'),
+      extractionConfidence: sourceDocument
+        ? (req.body.extractionConfidence ?? sourceDocument.extractionConfidence)
+        : 1,
       status: 'RECEIVED'
     });
+
+    if (sourceDocument) {
+      sourceDocument.purchaseOrderId = order._id;
+      await sourceDocument.save();
+    }
 
     // Log initial workflow event
     await logWorkflowEvent({
@@ -97,7 +218,12 @@ export const createPurchaseOrder = async (req, res, next) => {
       eventType: 'PO_RECEIVED',
       actorType: 'SYSTEM',
       description: `Purchase Order ${order.poNumber} received from ${customer.companyName}.`,
-      metadata: { poNumber: order.poNumber, totalItems: validatedItems.length }
+      metadata: {
+        poNumber: order.poNumber,
+        totalItems: validatedItems.length,
+        sourceType: order.sourceType,
+        documentId: sourceDocument ? sourceDocument._id : null
+      }
     });
 
     return sendSuccess(res, 'Purchase Order created successfully', order, 201);

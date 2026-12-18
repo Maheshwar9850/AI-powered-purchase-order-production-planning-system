@@ -11,11 +11,15 @@
     "verify": "node scripts/verifyData.js"
   },
   "dependencies": {
+    "@google/genai": "^3.11.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "express-validator": "^7.0.1",
-    "mongoose": "^8.3.1"
+    "mongoose": "^8.3.1",
+    "multer": "^2.5.0",
+    "pdf-parse": "^2.4.5",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "mongodb-memory-server": "^9.2.0"
