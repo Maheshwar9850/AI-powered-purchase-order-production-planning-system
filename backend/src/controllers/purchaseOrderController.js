@@ -61,6 +61,7 @@ export const extractPurchaseOrder = async (req, res, next) => {
 
     let draft = emptyDraft();
     let status = 'FAILED';
+    let extractionError = null;
     const text = textResult.text || '';
 
     if (text.replace(/\s+/g, '').length < MIN_EXTRACTED_TEXT) {
@@ -73,9 +74,10 @@ export const extractPurchaseOrder = async (req, res, next) => {
       } catch (error) {
         if (!error.errorCode) throw error;
         console.warn(`[PO Extract] ${error.errorCode}: ${error.message}`);
+        extractionError = { code: error.errorCode, message: error.message };
         warnings.push(error.errorCode === 'GEMINI_NOT_CONFIGURED'
           ? 'AI extraction is not configured on the server (GEMINI_API_KEY). Fill in the order manually.'
-          : 'AI extraction failed. Fill in the order manually or try again.');
+          : `AI extraction failed: ${error.message}`);
       }
     }
 
@@ -100,6 +102,7 @@ export const extractPurchaseOrder = async (req, res, next) => {
       extractionStatus: status,
       extractionMethod: textResult.method,
       textLength: text.length,
+      extractionError,
       draft
     }, 200);
   } catch (error) {

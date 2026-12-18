@@ -1,6 +1,8 @@
 import { GoogleGenAI } from '@google/genai';
 
 const DEFAULT_MODEL = 'gemini-3.8-flash';
+// Tried in order when the configured model is not available to this key (404 / not supported)
+const DEFAULT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'];
 const MAX_INPUT_CHARS = 30000;
 
 export const PRIORITIES = ['Low', 'Medium', 'High', 'Urgent'];
@@ -50,18 +52,93 @@ ${text.slice(0, MAX_INPUT_CHARS)}
 
 let generator = null;
 
+const modelCandidates = () => {
+  const primary = (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim();
+  const fallbacks = process.env.GEMINI_FALLBACK_MODELS !== undefined
+    ? process.env.GEMINI_FALLBACK_MODELS.split(',').map(m => m.trim()).filter(Boolean)
+    : DEFAULT_FALLBACK_MODELS;
+  return [...new Set([primary, ...fallbacks])];
+};
+
+/** Removes anything that looks like an API key from text that may reach logs or clients. */
+const redactSecrets = (text) => {
+  let out = String(text || '');
+  const key = process.env.GEMINI_API_KEY;
+  if (key && key.length > 4) out = out.split(key).join('***');
+  return out
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '***')
+    .replace(/([?&]key=)[^&\s"]+/gi, '$1***');
+};
+
+/**
+ * Turns a @google/genai error into { httpStatus, apiStatus, reason, message }
+ * with a human-readable, key-free message.
+ */
+export const describeGeminiError = (error) => {
+  let httpStatus = typeof error?.status === 'number' ? error.status : null;
+  let apiStatus = '';
+  let reason = '';
+  let apiMessage = '';
+  try {
+    const body = JSON.parse(error?.message);
+    const e = body.error || body;
+    httpStatus = e.code || httpStatus;
+    apiStatus = e.status || '';
+    apiMessage = e.message || '';
+    reason = (e.details || []).find(d => d.reason)?.reason || '';
+  } catch {
+    apiMessage = error?.message || String(error);
+  }
+
+  let message;
+  if (reason === 'API_KEY_INVALID' || /api key not valid/i.test(apiMessage)) {
+    message = 'Gemini rejected the API key. Check GEMINI_API_KEY in backend/.env (no quotes or spaces) and restart the backend.';
+  } else if (httpStatus === 404 || apiStatus === 'NOT_FOUND') {
+    message = `Gemini model not available: ${apiMessage}`;
+  } else if (httpStatus === 429 || apiStatus === 'RESOURCE_EXHAUSTED') {
+    message = `Gemini quota or rate limit reached: ${apiMessage}`;
+  } else if (httpStatus === 403 || apiStatus === 'PERMISSION_DENIED') {
+    message = `Gemini denied access for this key (is the Generative Language API enabled for its project?): ${apiMessage}`;
+  } else if (!httpStatus) {
+    message = `Could not reach Gemini: ${apiMessage}`;
+  } else {
+    message = `Gemini error ${httpStatus}${apiStatus ? ` ${apiStatus}` : ''}: ${apiMessage}`;
+  }
+  return { httpStatus, apiStatus, reason, message: redactSecrets(message).slice(0, 500) };
+};
+
+const isModelUnavailable = (info) =>
+  info.httpStatus === 404 || info.apiStatus === 'NOT_FOUND' ||
+  /model .*(not found|not supported|is not available)/i.test(info.message);
+
 const defaultGenerator = async (prompt) => {
-  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-  const response = await ai.models.generateContent({
-    model: process.env.GEMINI_MODEL || DEFAULT_MODEL,
-    contents: prompt,
-    config: {
-      temperature: 0,
-      responseMimeType: 'application/json',
-      responseJsonSchema: PO_EXTRACTION_SCHEMA
+  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY.trim() });
+  const tried = [];
+  for (const model of modelCandidates()) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseJsonSchema: PO_EXTRACTION_SCHEMA
+        }
+      });
+      if (tried.length) {
+        console.warn(`[Gemini] Model(s) ${tried.join(', ')} unavailable; used ${model}. Set GEMINI_MODEL=${model} to skip the retry.`);
+      }
+      return response.text;
+    } catch (error) {
+      const info = describeGeminiError(error);
+      error.geminiInfo = { ...info, model };
+      if (!isModelUnavailable(info)) throw error;
+      tried.push(model);
     }
-  });
-  return response.text;
+  }
+  const err = new Error(`None of the Gemini models are available to this key: ${tried.join(', ')}`);
+  err.geminiInfo = { httpStatus: 404, apiStatus: 'NOT_FOUND', reason: '', message: `None of these Gemini models are available to this key: ${tried.join(', ')}. Set GEMINI_MODEL to a model your key can use.` };
+  throw err;
 };
 
 /** Test hook: replace the Gemini call with a function (prompt) => jsonString. Pass null to restore. */
@@ -110,16 +187,18 @@ export const extractPurchaseOrderFields = async (text) => {
   try {
     responseText = await (generator || defaultGenerator)(buildPrompt(text));
   } catch (error) {
-    // Never echo request details (which could include the key) back to clients or logs
-    const err = new Error(`Gemini request failed: ${error.status || ''} ${error.name || 'Error'}`.trim());
+    // Only a key-free summary of the failure is passed on to logs and clients
+    const info = error.geminiInfo || describeGeminiError(error);
+    const err = new Error(info.message);
     err.errorCode = 'GEMINI_FAILED';
+    err.details = info;
     throw err;
   }
 
   try {
     return normalizeExtraction(JSON.parse(responseText));
   } catch {
-    const err = new Error('Gemini returned a response that is not valid JSON.');
+    const err = new Error('Gemini returned a response that is not valid JSON. Try again.');
     err.errorCode = 'GEMINI_BAD_JSON';
     throw err;
   }

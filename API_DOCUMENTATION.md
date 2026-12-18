@@ -188,7 +188,7 @@ Multipart upload, field `file`: one PDF, PNG or JPG, max 10 MB. The file is stor
 
 Pipeline: `pdf-parse` text layer → `tesseract.js` OCR fallback if the PDF has no usable text (or the file is an image) → Gemini (`GEMINI_API_KEY`, optional `GEMINI_MODEL`) turns the text into JSON → deterministic matching of customer and line items against MongoDB. **No purchase order is created**; the user reviews the draft and saves it with `POST /api/purchase-orders` passing `documentId`.
 
-Without `GEMINI_API_KEY` the endpoint still stores the file and its text, and returns an empty draft with a warning so the order can be entered manually.
+Without `GEMINI_API_KEY` the endpoint still stores the file and its text, and returns an empty draft with a warning so the order can be entered manually. If the Gemini call fails, `data.extractionError` and the draft warnings carry the reason (invalid key, model not available, quota, network), with any key redacted. If the configured model returns 404, `GEMINI_FALLBACK_MODELS` (default `gemini-3.5-flash-lite,gemini-3.6-flash`) are tried in order.
 
 **Sample Response (`200 OK`)**:
 ```json
